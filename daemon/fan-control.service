@@ -1,0 +1,14 @@
+[Unit]
+Description=fan-control daemon (fan curves for motherboard + NVIDIA fans)
+After=systemd-modules-load.service nvidia-persistenced.service
+Conflicts=fancontrol.service
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/fan-control/fancontrol.py
+Restart=always
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

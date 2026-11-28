@@ -1,0 +1,14 @@
+{
+    "KPlugin": {
+        "Id": "dev.fancontrol.temps",
+        "Name": "Fan Control",
+        "Description": "CPU and GPU temperatures, fan speeds and profile switching",
+        "Icon": "temperature-normal",
+        "Category": "System Information",
+        "Authors": [{ "Name": "Fan Control" }],
+        "License": "MIT",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "KPackageStructure": "Plasma/Applet"
+}
