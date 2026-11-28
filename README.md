@@ -66,7 +66,7 @@ Silent / Balanced / Performance profiles · drag-to-edit curves · hysteresis & 
 | | |
 |---|---|
 | **OS** | Linux with systemd |
-| **Daemon** | Python ≥ 3.9 (standard library only) |
+| **Daemon** | Python ≥ 3.10 (standard library only) |
 | **Motherboard fans** | A Super I/O chip with a hwmon PWM driver: `nct6775` (most ASUS / MSI / ASRock boards), `it87` (Gigabyte), `nct6683`, `f71882fg`, … |
 | **NVIDIA GPU fans** | Proprietary NVIDIA driver (uses `libnvidia-ml.so`) |
 | **AMD GPU fans** | `amdgpu` driver. RX 400 – RX 6000 use `pwm1`. RX 7000+ use the card's fan curve and need overdrive enabled (see Troubleshooting). Integrated Radeon GPUs have no fan and are ignored. *Covered by tests on simulated hardware, not yet on a real card; reports welcome.* |
@@ -245,7 +245,7 @@ Stopping the service returns all fans to firmware control.
 ## Development
 
 Every push and pull request runs [CI](.github/workflows/ci.yml):
-- Python tests on 3.9, 3.12 and 3.13: engine, AMD and NVIDIA paths, HTTP API and TUI, all against simulated hardware
+- Python tests on 3.10, 3.12 and 3.13: engine, AMD and NVIDIA paths, HTTP API and TUI, all against simulated hardware
 - a check that the daemon, TUI and tools only use the standard library
 - `shellcheck` on the install scripts
 - validation of the widget package

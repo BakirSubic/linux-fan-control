@@ -109,7 +109,7 @@ Control config (`config.controls[<control id>]`):
   - `test_amdgpu.py`: RX 6000 and RX 7000 paths, iGPU ignored.
   - `test_api.py`: HTTP security, profile switching, and the TUI drawing every view.
 - **CI** (`.github/workflows/ci.yml`) runs:
-  - those tests on Python 3.9 / 3.12 / 3.13, plus the stdlib-only import check
+  - those tests on Python 3.10 / 3.12 / 3.13, plus the stdlib-only import check
   - `shellcheck` on the install scripts
   - widget metadata and config validation
   - `tsc` + `vite build` + `cargo clippy -D warnings`
