@@ -6,7 +6,12 @@ to **"set up fan control on my PC"**.
 ## What this is
 
 - **`daemon/fancontrol.py`:** a root systemd service (`fan-control.service`, installed to `/opt/fan-control`).
-  - Discovers hwmon PWM headers, fan RPM inputs, temperature sensors and NVIDIA GPUs (NVML via ctypes).
+  - Discovers hwmon PWM headers, fan RPM inputs, temperature sensors, NVIDIA GPUs (NVML via ctypes) and AMD GPUs (`amdgpu` hwmon).
+    - An AMD **graphics card** is an `amdgpu` hwmon chip that has a fan. Integrated Radeon GPUs have no fan and are never treated as GPUs.
+    - RX 400–6000 cards → `HwmonControl` with `kind: "amdgpu"` (`pwm1`, and `pwm1_enable=2` gives control back).
+    - RX 7000+ (when `device/gpu_od/fan_ctrl/fan_curve` exists) → `AmdOdControl`. It writes a flat 5-point curve plus `c` to commit, and `r` + `c` to reset.
+    - GPU temperature = NVIDIA core or AMD `edge` (never `junction`, which runs about 20°C hotter by design).
+    - `state.primary.gpu` and the power keys `gpu0…` use the same order: NVIDIA cards first, then AMD.
   - Applies fan curves once per second.
   - Serves a JSON API on `127.0.0.1:8765`.
   - Config lives at `/opt/fan-control/config.json` and is owned by the daemon.
@@ -18,7 +23,7 @@ to **"set up fan control on my PC"**.
 
 ### API
 
-- **`GET /api/state`:** sensors, fans, controls, `config`, `curve_state`, `panic`, `dry`, `power`.
+- **`GET /api/state`:** sensors, fans, controls (`kind`: `hwmon` / `nvidia` / `amdgpu`), `config`, `curve_state`, `panic`, `dry`, `power`, `primary` (`{cpu, gpu}` sensor ids). Clients should use `primary` rather than guessing by chip name.
 - **`POST /api/config`:** the **whole** config object. Fetch `state.config`, modify it, then post it back.
   - Required headers: `Content-Type: application/json` and an `X-Client` id.
   - Accepted keys: `interval`, `panic`, `names`, `hidden`, `pairs`, `controls`, `curves`.
@@ -76,7 +81,8 @@ Control config (`config.controls[<control id>]`):
    - `names` for each control and its fan input, plus `pairs`.
    - Radiator / CPU cooler fans → `curve: "cpu"`, `min` 10–20 (above the fan's stall floor from `--floor`).
    - Case fans → `curve: "case"`.
-   - GPU fans → `curve: "gpu"` (0% at idle hands control back to the driver, keeping zero-RPM).
+   - GPU fans (NVIDIA or AMD) → `curve: "gpu"` (0% at idle hands control back to the driver, keeping zero-RPM).
+     - **AMD RX 7000+:** if `gpu_od/fan_ctrl/fan_curve` is missing, the user needs `amdgpu.ppfeaturemask=0xfff7ffff` on the kernel command line. That's a bootloader change, so ask first.
    - **AIO pump** → add a `pump` graph curve to **every** profile (switch profile, post, repeat) and set `min: 50`:
      - Silent `[[40,50],[80,55],[92,70]]`
      - Balanced `[[40,50],[70,55],[85,75],[95,90]]`
@@ -98,7 +104,20 @@ Control config (`config.controls[<control id>]`):
 
 ## Development
 
-- **Tests:** `python3 -m unittest discover tests`. They use a simulated hwmon tree via `FANCONTROL_HWMON`, with no root and no hardware.
+- **Tests:** `python3 -m unittest discover -s tests`. They use simulated hwmon trees via `FANCONTROL_HWMON`, with no root and no hardware.
+  - `test_engine.py`: curves, hysteresis, panic, profiles.
+  - `test_amdgpu.py`: RX 6000 and RX 7000 paths, iGPU ignored.
+  - `test_api.py`: HTTP security, profile switching, and the TUI drawing every view.
+- **CI** (`.github/workflows/ci.yml`) runs:
+  - those tests on Python 3.10 / 3.12 / 3.13, plus the stdlib-only import check
+  - `shellcheck` on the install scripts
+  - widget metadata and config validation
+  - `tsc` + `vite build` + `cargo clippy -D warnings`
+  - Keep it green: run the same commands locally before pushing.
+  - The `CI` job combines all the others, and it's the only required check in the `main` ruleset.
+- **Repo rules:**
+  - `main` only accepts squash-merged pull requests with a green `CI` check. Never push to `main` directly.
+  - CI for pull requests from forks needs maintainer approval. The owner comments `/ci` on the pull request (`.github/workflows/ci-command.yml`), which approves or re-runs CI without executing pull request code.
 - **App:**
   - `cd app && npm install`, then `npx tsc -b` (type check), `npm run dev` (browser at :1420, `/api` proxied to `FANCTL_DEV_API`), `npx tauri build --no-bundle` (release binary).
   - Inside Tauri, HTTP goes through the Rust `api_request` command (`src-tauri/src/main.rs`). In the browser it uses Vite's proxy, so no CORS is involved.

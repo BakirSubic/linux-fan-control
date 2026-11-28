@@ -61,7 +61,7 @@ export function Settings() {
               <Input type="number" min={70} max={115} className="h-8 w-20" defaultValue={cfg.panic.cpu}
                 onChange={(e) => update((n) => { n.panic.cpu = Number(e.target.value) })} />
             </Row>
-            <Row title="GPU limit (°C)" desc="NVIDIA's max operating temperature is 90°C">
+            <Row title="GPU limit (°C)" desc="Checked against NVIDIA core / AMD edge temperature (max operating ≈ 90°C)">
               <Input type="number" min={60} max={97} className="h-8 w-20" defaultValue={cfg.panic.gpu}
                 onChange={(e) => update((n) => { n.panic.gpu = Number(e.target.value) })} />
             </Row>

@@ -128,9 +128,15 @@ export function useDaemon() {
 
 // ── helpers ───────────────────────────────────────────────────────────────
 export const CPU_CHIPS = ["k10temp", "coretemp", "zenpower"]
-export const cpuSensor = (s: Sensor[]) =>
-  s.find((x) => x.chip === "k10temp" && x.label === "Tctl") ?? s.find((x) => CPU_CHIPS.includes(x.chip))
-export const gpuSensor = (s: Sensor[]) => s.find((x) => x.chip === "nvidia")
+export const cpuSensor = (st: DaemonState) =>
+  st.sensors.find((x) => x.id === st.primary?.cpu) ??
+  st.sensors.find((x) => x.chip === "k10temp" && x.label === "Tctl") ?? st.sensors.find((x) => CPU_CHIPS.includes(x.chip))
+/** NVIDIA core or AMD edge temperature (the daemon decides; iGPUs without a fan are never picked). */
+export const gpuSensor = (st: DaemonState) =>
+  st.sensors.find((x) => x.id === st.primary?.gpu) ?? st.sensors.find((x) => x.chip === "nvidia")
+export const isGpu = (kind: Control["kind"]) => kind === "nvidia" || kind === "amdgpu"
+export const gpuName = (s: Sensor | undefined) =>
+  !s ? "GPU" : s.chip === "amdgpu" ? "AMD Radeon" : s.label.replace(/^NVIDIA GeForce /, "")
 export const hottest = (s: Sensor[], pred: (x: Sensor) => boolean) =>
   s.filter((x) => pred(x) && x.value != null).sort((a, b) => b.value! - a.value!)[0]
 
@@ -155,14 +161,18 @@ export function sensorLabel(cfg: Config, s: Sensor) {
 }
 
 /** Dashboard rows: one per motherboard header, GPU fans grouped into one row. */
-export type FanGroup = { key: string; ids: string[]; name: string; kind: Control["kind"]; controls: Control[] }
+export type FanGroup = { key: string; ids: string[]; name: string; kind: "hwmon" | "gpu"; controls: Control[] }
 export function fanGroups(state: DaemonState, cfg: Config): FanGroup[] {
   const visible = state.controls.filter((c) => !cfg.hidden.includes(c.id))
   const groups: FanGroup[] = visible
-    .filter((c) => c.kind !== "nvidia")
-    .map((c) => ({ key: c.id, ids: [c.id], name: displayName(cfg, c.id, c.label), kind: c.kind, controls: [c] }))
-  const nv = visible.filter((c) => c.kind === "nvidia")
-  if (nv.length) groups.push({ key: "nvidia", ids: nv.map((c) => c.id), name: "GPU fans", kind: "nvidia", controls: nv })
+    .filter((c) => !isGpu(c.kind))
+    .map((c) => ({ key: c.id, ids: [c.id], name: displayName(cfg, c.id, c.label), kind: "hwmon", controls: [c] }))
+  const vendors = (["nvidia", "amdgpu"] as const).filter((v) => visible.some((c) => c.kind === v))
+  for (const v of vendors) {
+    const list = visible.filter((c) => c.kind === v)
+    const name = vendors.length > 1 ? (v === "nvidia" ? "NVIDIA GPU fans" : "AMD GPU fans") : "GPU fans"
+    groups.push({ key: v, ids: list.map((c) => c.id), name, kind: "gpu", controls: list })
+  }
   return groups
 }
 export function pairedFan(state: DaemonState, cfg: Config, c: Control) {

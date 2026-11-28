@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Daemon, TUI & tools (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Byte-compile
+        run: python -m compileall -q daemon tui tools tests
+      - name: Standard library only
+        # the daemon runs as root from /opt without a venv, so no third-party imports
+        run: |
+          ! grep -rhoE '^(import|from) [a-zA-Z_]+' daemon tui tools \
+            | awk '{print $2}' | sort -u \
+            | grep -vxE 'argparse|collections|copy|ctypes|html|http|importlib|json|os|random|re|select|signal|subprocess|sys|termios|threading|time|tty|urllib'
+      - name: Unit + integration tests (simulated hwmon, AMD & NVIDIA paths, HTTP API, TUI)
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
+
+  shell:
+    name: Install scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: for f in install.sh install-app.sh; do bash -n "$f"; done
+      - name: shellcheck
+        run: shellcheck --severity=warning install.sh install-app.sh
+
+  widget:
+    name: Plasma widget
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate package metadata and config schema
+        run: |
+          python3 - <<'EOF'
+          import json, pathlib, xml.etree.ElementTree as ET
+          pkg = pathlib.Path("plasmoid/dev.fancontrol.temps")
+          meta = json.loads((pkg / "metadata.json").read_text())
+          assert meta["KPlugin"]["Id"] == pkg.name, "KPlugin.Id must match the folder name"
+          assert meta["KPackageStructure"] == "Plasma/Applet"
+          ns = {"k": "http://www.kde.org/standards/kcfg/1.0"}
+          entries = {e.get("name") for e in ET.parse(pkg / "contents/config/main.xml").getroot().iterfind(".//k:entry", ns)}
+          qml = (pkg / "contents/ui/main.qml").read_text() + (pkg / "contents/ui/configGeneral.qml").read_text()
+          import re
+          used = set(re.findall(r"Plasmoid\.configuration\.(\w+)", qml)) | set(re.findall(r"cfg_(\w+)", qml))
+          missing = used - entries
+          assert not missing, f"config keys used in QML but not declared in main.xml: {missing}"
+          for f in (pkg / "contents").rglob("*"):
+              if f.suffix == ".svg":
+                  ET.parse(f)
+          print("widget OK:", sorted(entries))
+          EOF
+
+  app:
+    name: Desktop app (TypeScript, Vite, Rust)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Type-check
+        run: npx tsc -b
+      - name: Build frontend
+        run: npx vite build
+      - name: System libraries for Tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app/src-tauri
+      - name: Clippy
+        working-directory: app/src-tauri
+        run: cargo clippy --locked -- -D warnings
+
+  ci:
+    # Single required check for the branch ruleset: fails if any job failed, was cancelled or skipped.
+    name: CI
+    if: always()
+    needs: [python, shell, widget, app]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All jobs passed
+        run: |
+          echo '${{ toJSON(needs.*.result) }}'
+          [ "${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}" = "false" ]
