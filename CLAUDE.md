@@ -114,6 +114,10 @@ Control config (`config.controls[<control id>]`):
   - widget metadata and config validation
   - `tsc` + `vite build` + `cargo clippy -D warnings`
   - Keep it green: run the same commands locally before pushing.
+  - The `CI` job combines all the others, and it's the only required check in the `main` ruleset.
+- **Repo rules:**
+  - `main` only accepts squash-merged pull requests with a green `CI` check. Never push to `main` directly.
+  - CI for pull requests from forks needs maintainer approval. The owner comments `/ci` on the pull request (`.github/workflows/ci-command.yml`), which approves or re-runs CI without executing pull request code.
 - **App:**
   - `cd app && npm install`, then `npx tsc -b` (type check), `npm run dev` (browser at :1420, `/api` proxied to `FANCTL_DEV_API`), `npx tauri build --no-bundle` (release binary).
   - Inside Tauri, HTTP goes through the Rust `api_request` command (`src-tauri/src/main.rs`). In the browser it uses Vite's proxy, so no CORS is involved.

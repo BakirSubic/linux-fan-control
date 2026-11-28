@@ -1,0 +1,64 @@
+name: /ci command
+
+# Comment "/ci" on a pull request to run CI for it. Only the repository owner can trigger it.
+# Pull requests from forks wait for approval (repo setting: approval required for all external
+# contributors); "/ci" approves that waiting run, or re-runs CI if it already ran.
+# This workflow never checks out or executes pull request code; CI itself runs in the normal,
+# read-only pull_request context.
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  actions: write          # approve / re-run workflow runs
+  pull-requests: write    # react and reply on the pull request
+  contents: read
+
+jobs:
+  run-ci:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.comment.author_association == 'OWNER' &&
+      (github.event.comment.body == '/ci' || startsWith(github.event.comment.body, '/ci '))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.issue.number }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+    steps:
+      - name: Acknowledge
+        run: gh api -X POST "repos/$REPO/issues/comments/$COMMENT_ID/reactions" -f content=eyes >/dev/null
+      - name: Approve or re-run CI for the pull request head
+        run: |
+          sha=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha)
+          runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$sha&per_page=20" \
+                   --jq '.workflow_runs[] | "\(.id) \(.status) \(.conclusion)"')
+          echo "runs for $sha:"; echo "${runs:-none}"
+          approved=0
+          while read -r id status _; do
+            [ -n "$id" ] || continue
+            if [ "$status" = "action_required" ] || [ "$status" = "waiting" ]; then
+              gh api -X POST "repos/$REPO/actions/runs/$id/approve" && approved=1
+            fi
+          done <<< "$runs"
+          if [ "$approved" = 1 ]; then
+            msg="Approved CI for \`${sha:0:7}\`."
+          else
+            latest=$(echo "$runs" | awk 'NF && $2 == "completed" {print $1; exit}')
+            if [ -n "$latest" ]; then
+              gh run rerun "$latest" --repo "$REPO"
+              msg="Re-running CI for \`${sha:0:7}\`."
+            elif [ -n "$runs" ]; then
+              msg="CI is already running for \`${sha:0:7}\`."
+            else
+              msg="No CI run found for \`${sha:0:7}\` yet. Push a commit to the pull request first."
+            fi
+          fi
+          echo "MSG=$msg" >> "$GITHUB_ENV"
+      - name: Report
+        if: always()
+        run: |
+          gh api -X POST "repos/$REPO/issues/comments/$COMMENT_ID/reactions" -f content=rocket >/dev/null || true
+          gh pr comment "$PR" --repo "$REPO" --body "🤖 ${MSG:-Something went wrong, see the workflow log.} [Actions](https://github.com/$REPO/actions/workflows/ci.yml)"

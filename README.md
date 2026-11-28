@@ -272,6 +272,12 @@ npx tauri dev                                          # or as the native app
 
 API: `GET /api/state` · `POST /api/config` (full config) · `POST /api/profile {"name": "silent", "reset": false}`
 
+### Contributing
+
+Pull requests are welcome.
+- **Changing `main`:** it's protected. Every change lands through a pull request with a green `CI` check, and pull requests are squash-merged.
+- **CI on pull requests from forks:** it doesn't run automatically. The maintainer starts it by commenting **`/ci`** on the pull request.
+
 ## Disclaimer
 
 This software controls cooling hardware. Panic protection and safe defaults are built in, but you are responsible for your configuration, especially pumps and CPU fans. Use at your own risk.
