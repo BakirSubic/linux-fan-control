@@ -93,6 +93,7 @@ DIGITS = {"0": ["█▀█", "█ █", "█▄█"], "1": ["▄█ ", " █ ", 
 SPARK = "▁▂▃▄▅▆▇█"
 BRAILLE = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]]
 X0, X1 = 20, 100
+GPU_KINDS = ("nvidia", "amdgpu")
 
 
 def big(cv, x, y, s, fg, bg):
@@ -239,7 +240,7 @@ class App:
 
     def default_curve(self, c):
         cur = self.cfg["curves"]
-        want = "gpu" if c["kind"] == "nvidia" else "case"
+        want = "gpu" if c["kind"] in GPU_KINDS else "case"
         return want if want in cur else next(iter(cur), "")
 
     def sensor(self, sid):
@@ -542,7 +543,7 @@ class App:
             cv.put(ix + i, y + 8, "━", heat(i / iw * 100) if i < filled else BORDER, PANEL)
         yy = y + 10
         if cc["mode"] == "auto":
-            cv.put(ix, yy, "┃ " + ("NVIDIA driver" if c["kind"] == "nvidia" else "BIOS / firmware") + " controls this fan.", MUTED, PANEL)
+            cv.put(ix, yy, "┃ " + ("GPU driver" if c["kind"] in GPU_KINDS else "BIOS / firmware") + " controls this fan.", MUTED, PANEL)
             cv.put(ix, yy + 1, "┃ press m to take over", DIM, PANEL)
         elif cc["mode"] == "manual":
             cv.put(ix, yy, f"┃ fixed at {cc['manual']}%", TEXT, PANEL)
@@ -561,7 +562,7 @@ class App:
                          for k in cur.get("curves", []) if k in cfg["curves"]]
                 cv.put(ix, yy + 2, f"┃ {cur.get('func', 'max')} of: " + "   ".join(parts), MUTED, PANEL)
         lim = f"min {cc.get('min', 0)}  max {cc.get('max', 100)}  offset {cc.get('offset', 0)}"
-        if c["kind"] == "nvidia":
+        if c["kind"] in GPU_KINDS:
             lim += f"  · driver min {c['minmax'][0]}% · 0% = zero-rpm"
         cv.put(ix, y + h - 2, lim, DIM, PANEL)
         pl = f"f pair fan: {self.nm(pair['id'], pair['label']) if pair else 'none'}"
@@ -656,7 +657,7 @@ class App:
         by = lambda pred: [s for s in S["sensors"] if pred(s) and s["value"] is not None]
         groups = [("CPU", by(lambda s: s["chip"] in ("k10temp", "coretemp", "zenpower") and s["label"] in ("Tctl", "Package id 0"))
                    or by(lambda s: s["chip"] in ("k10temp", "coretemp", "zenpower"))),
-                  ("GPU", by(lambda s: s["chip"] == "nvidia")), ("RAM", by(lambda s: s["chip"] == "spd5118")),
+                  ("GPU", by(lambda s: s["id"] == (S.get("primary") or {}).get("gpu")) or by(lambda s: s["chip"] == "nvidia")), ("RAM", by(lambda s: s["chip"] == "spd5118")),
                   ("NVMe", by(lambda s: s["chip"] == "nvme" and s["label"] == "Composite"))]
         x = 2
         for name, ss in groups:

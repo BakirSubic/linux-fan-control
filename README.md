@@ -4,7 +4,9 @@
 
 # Fan Control for Linux
 
-**Fan curves for your motherboard and NVIDIA GPU fans, with a desktop app, a KDE Plasma widget and a terminal UI.**
+**Fan curves for your motherboard, NVIDIA and AMD GPU fans, with a desktop app, a KDE Plasma widget and a terminal UI.**
+
+[![CI](https://github.com/BakirSubic/linux-fan-control/actions/workflows/ci.yml/badge.svg)](https://github.com/BakirSubic/linux-fan-control/actions/workflows/ci.yml)
 
 Silent / Balanced / Performance profiles · drag-to-edit curves · hysteresis & smoothing · panic protection
 
@@ -16,11 +18,14 @@ Silent / Balanced / Performance profiles · drag-to-edit curves · hysteresis & 
 
 ## Features
 
-- **Controls every fan it can find.** Motherboard headers through the kernel's hwmon drivers (Nuvoton `nct6775`, ITE `it87`, …) and NVIDIA GPU fans through NVML. No vendor tools needed.
+- **Controls every fan it can find, with no vendor tools needed:**
+  - motherboard headers through the kernel's hwmon drivers (Nuvoton `nct6775`, ITE `it87`, …)
+  - NVIDIA GPU fans through NVML
+  - AMD GPU fans through `amdgpu`
 - **Curves, not just fixed speeds.** Each fan follows a graph curve driven by one or more sensors (max / average / min), or a *mix* curve such as "whichever of CPU, GPU or RAM needs the most airflow".
 - **Profiles.** Silent, Balanced and Performance each keep their own curves. Switch them from the app, the tray, the widget or the TUI.
 - **Calm fans.** Hysteresis (don't slow down for small drops), smoothing (average out spiky sensors like Ryzen `Tctl`) and ramp limits (no sudden jumps).
-- **GPU zero-RPM is kept.** Below the GPU curve's first step, control goes back to the NVIDIA driver, so the fans still stop at idle.
+- **GPU zero-RPM is kept.** Below the GPU curve's first step, control goes back to the GPU driver (NVIDIA or AMD), so the fans still stop at idle.
 - **Safe by default.**
   - Every fan starts on **Auto** (firmware control) until you change it.
   - **Panic mode** puts all fans at 100% if the CPU or GPU stays over its limit for 3 seconds.
@@ -64,7 +69,7 @@ Silent / Balanced / Performance profiles · drag-to-edit curves · hysteresis & 
 | **Daemon** | Python ≥ 3.9 (standard library only) |
 | **Motherboard fans** | A Super I/O chip with a hwmon PWM driver: `nct6775` (most ASUS / MSI / ASRock boards), `it87` (Gigabyte), `nct6683`, `f71882fg`, … |
 | **NVIDIA GPU fans** | Proprietary NVIDIA driver (uses `libnvidia-ml.so`) |
-| **AMD GPU fans** | Detected automatically if the `amdgpu` driver exposes `pwm1` (untested) |
+| **AMD GPU fans** | `amdgpu` driver. RX 400 – RX 6000 use `pwm1`. RX 7000+ use the card's fan curve and need overdrive enabled (see Troubleshooting). Integrated Radeon GPUs have no fan and are ignored. *Covered by tests on simulated hardware, not yet on a real card; reports welcome.* |
 | **Desktop app (build)** | Rust, Node.js + npm, WebKitGTK 4.1, libappindicator |
 | **Widget** | KDE Plasma 6 |
 
@@ -187,6 +192,16 @@ The default panic limits are **CPU 100°C, GPU 90°C**, measured as a 3-second a
 </details>
 
 <details>
+<summary><b>AMD RX 7000 / RX 9000 GPU fans don't show up or don't react</b></summary>
+
+- **Why:** RDNA3 and newer cards ignore the classic `pwm1` control. Fan Control instead writes the card's own fan curve (`gpu_od/fan_ctrl/fan_curve`), which only exists when the amdgpu **overdrive** feature is enabled.
+- **Enable overdrive:** add `amdgpu.ppfeaturemask=0xfff7ffff` to your kernel command line, reboot, then restart the service: `sudo systemctl restart fan-control`.
+- **Check it worked:** `ls /sys/class/drm/card*/device/gpu_od/fan_ctrl/fan_curve` should list the file.
+- **Handing control back:** on *Auto* (or when the GPU curve reaches 0%) the card's default curve is restored, including zero-RPM.
+
+</details>
+
+<details>
 <summary><b>A fan won't go slower than ~700 RPM, or stops completely</b></summary>
 
 - **It won't go slower:** many fans have a hardware minimum speed. `tools/identify-fans.py --floor` shows each fan's real range.
@@ -197,7 +212,7 @@ The default panic limits are **CPU 100°C, GPU 90°C**, measured as a 3-second a
 <details>
 <summary><b>GPU fans never go below ~30%</b></summary>
 
-- **Why:** NVIDIA cards enforce a minimum speed while software controls them.
+- **Why:** NVIDIA cards, and AMD's fan curve, enforce a minimum speed while software controls them.
 - **What the app does:** the GPU curves return 0% at idle temperatures, which hands control back to the driver so its zero-RPM mode still works.
 
 </details>
@@ -229,8 +244,15 @@ Stopping the service returns all fans to firmware control.
 
 ## Development
 
+Every push and pull request runs [CI](.github/workflows/ci.yml):
+- Python tests on 3.9, 3.12 and 3.13: engine, AMD and NVIDIA paths, HTTP API and TUI, all against simulated hardware
+- a check that the daemon, TUI and tools only use the standard library
+- `shellcheck` on the install scripts
+- validation of the widget package
+- the app's TypeScript type check, Vite build and `cargo clippy -D warnings`
+
 ```bash
-python3 -m unittest discover tests                     # engine tests against a simulated hwmon tree
+python3 -m unittest discover -s tests                  # same tests CI runs, no root or hardware needed
 
 # Read-only daemon for UI work: reads real sensors, never writes to hardware
 python3 daemon/fancontrol.py --dry-run --port 8799 --config /tmp/dev.json

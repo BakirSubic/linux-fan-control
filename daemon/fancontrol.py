@@ -10,6 +10,7 @@ Read-only:     python3 fancontrol.py --dry-run      (never writes to hardware)
 import argparse
 import ctypes
 import json
+import re
 import os
 import signal
 import sys
@@ -43,6 +44,18 @@ def wr(path, value):
         f.write(str(value))
 
 
+def parse_od_fan_curve(text):
+    """Parse amdgpu gpu_od/fan_ctrl/fan_curve (RDNA3+).
+
+    Returns (n_points, (tmin, tmax), (pmin, pmax)); falls back to kernel defaults.
+    Example:  OD_FAN_CURVE:\n0: 25C 15%\n...\nOD_RANGE:\nFAN_CURVE(hotspot temp): 25C 100C\nFAN_CURVE(fan speed): 15% 100%
+    """
+    points = len(re.findall(r"^\s*\d+:\s*\d+C\s+\d+%", text, re.M)) or 5
+    t = re.search(r"FAN_CURVE\(hotspot temp\):\s*(\d+)C\s+(\d+)C", text)
+    p = re.search(r"FAN_CURVE\(fan speed\):\s*(\d+)%\s+(\d+)%", text)
+    return (points, (int(t[1]), int(t[2])) if t else (25, 100), (int(p[1]), int(p[2])) if p else (15, 100))
+
+
 # ---------------------------------------------------------------- hwmon ----
 class HwmonChip:
     def __init__(self, path):
@@ -54,18 +67,33 @@ class HwmonChip:
 
 
 def discover_hwmon():
-    temps, fans, pwms = [], [], []
+    """Returns (temps, fans, pwms, gpu_power) from /sys/class/hwmon.
+
+    AMD graphics cards are hwmon chips named "amdgpu" that have a fan; integrated
+    Radeon GPUs share the driver name but expose no fan, so they are ignored as GPUs.
+    """
+    temps, fans, pwms, gpu_power = [], [], [], []
     if not os.path.isdir(HWMON):
-        return temps, fans, pwms
+        return temps, fans, pwms, gpu_power
+    amd_index = 0
     for entry in sorted(os.listdir(HWMON), key=lambda s: int(s[5:]) if s[5:].isdigit() else 0):
         chip = HwmonChip(os.path.join(HWMON, entry))
         files = os.listdir(chip.path)
+        amd = chip.name == "amdgpu" and any(re.fullmatch(r"(pwm\d+|fan\d+_input)", f) for f in files)
+        if amd:
+            od = os.path.join(chip.path, "device", "gpu_od", "fan_ctrl", "fan_curve")
+            for pw in ("power1_average", "power1_input"):
+                if pw in files:
+                    gpu_power.append(os.path.join(chip.path, pw))
+                    break
         for f in sorted(files):
             if f.startswith("temp") and f.endswith("_input"):
                 n = f[4:-6]
                 label = rd(os.path.join(chip.path, f"temp{n}_label")) or f"temp{n}"
-                temps.append({"id": f"{chip.key}/temp{n}", "chip": chip.name, "label": label,
-                              "path": os.path.join(chip.path, f)})
+                t = {"id": f"{chip.key}/temp{n}", "chip": chip.name, "label": label, "path": os.path.join(chip.path, f)}
+                if amd and label == "edge":   # core temp: comparable to NVIDIA's GPU temp
+                    t["gpu_primary"] = True
+                temps.append(t)
             elif f.startswith("fan") and f.endswith("_input"):
                 n = f[3:-6]
                 label = rd(os.path.join(chip.path, f"fan{n}_label")) or f"Fan {n}"
@@ -74,11 +102,14 @@ def discover_hwmon():
             elif f.startswith("pwm") and f[3:].isdigit():
                 n = f[3:]
                 enable = os.path.join(chip.path, f"pwm{n}_enable")
-                pwms.append({"id": f"{chip.key}/pwm{n}", "chip": chip.name, "label": f"{chip.name} PWM {n}",
+                pwms.append({"id": f"{chip.key}/pwm{n}", "chip": chip.name,
+                             "label": f"AMD GPU {amd_index + 1} Fan" if amd else f"{chip.name} PWM {n}",
                              "path": os.path.join(chip.path, f),
                              "enable": enable if os.path.exists(enable) else None,
-                             "fan_guess": f"{chip.key}/fan{n}"})
-    return temps, fans, pwms
+                             "fan_guess": f"{chip.key}/fan{n}",
+                             "amd": amd, "od": od if amd and os.path.exists(od) else None})
+        amd_index += amd
+    return temps, fans, pwms, gpu_power
 
 
 # --------------------------------------------------------------- NVIDIA ----
@@ -165,6 +196,8 @@ class HwmonControl(Control):
 
     def __init__(self, p, saved_auto):
         super().__init__(p["id"], p["label"], p["fan_guess"])
+        if p.get("amd"):
+            self.kind = "amdgpu"   # RX 400-6000: plain pwm1 + pwm1_enable (2 = automatic)
         self.path, self.enable = p["path"], p["enable"]
         cur = rd_int(self.enable) if self.enable else None
         # Remember the firmware's automatic mode so we can give control back.
@@ -199,6 +232,53 @@ class HwmonControl(Control):
         if self.owned and not dry and self.enable:
             try:
                 wr(self.enable, self.auto_enable)
+            except OSError as e:
+                self.error = str(e)
+        self.owned = False
+        self.percent = None
+
+
+class AmdOdControl(Control):
+    """AMD RX 7000 (RDNA3) and newer.
+
+    These cards ignore manual pwm1; the fan follows a 5-point curve on the card
+    (gpu_od/fan_ctrl/fan_curve, needs the amdgpu overdrive feature bit). We write a
+    flat curve at the target speed, so the card holds that speed at any temperature,
+    and reset it to the driver default ("r") when handing control back.
+    """
+    kind = "amdgpu"
+    MIN_STEP, REFRESH = 2, 30   # rewrite only on >=2 % change (each commit uploads a table to the SMU)
+
+    def __init__(self, p):
+        super().__init__(p["id"], p["label"], p["fan_guess"])
+        self.od, self.pwm = p["od"], p["path"]
+        self.points, self.trange, self.prange = parse_od_fan_curve(rd(self.od, "") or "")
+        self.minmax = self.prange
+
+    def read_percent(self):
+        v = rd_int(self.pwm)
+        return None if v is None else round(v * 100 / 255)
+
+    def apply(self, pct, dry):
+        pct = max(self.prange[0], min(self.prange[1], round(pct)))
+        now = time.time()
+        if dry:
+            self.percent = pct
+            return
+        if self.percent is None or not self.owned or abs(pct - self.percent) >= self.MIN_STEP or now - self.last_write > self.REFRESH:
+            lo, hi = self.trange
+            for i in range(self.points):
+                wr(self.od, f"{i} {round(lo + (hi - lo) * i / max(1, self.points - 1))} {pct}")
+            wr(self.od, "c")
+            self.last_write = now
+            self.percent = pct
+        self.owned = True
+
+    def release(self, dry):
+        if self.owned and not dry:
+            try:
+                wr(self.od, "r")
+                wr(self.od, "c")
             except OSError as e:
                 self.error = str(e)
         self.owned = False
@@ -290,20 +370,29 @@ class Engine:
             with open(cfg_path) as f:
                 self.cfg.update(json.load(f))
         self.nvml = NVML()
-        self.temps, self.fans, pwms = discover_hwmon()
+        self.temps, self.fans, pwms, self.amd_power = discover_hwmon()
         self.controls = {}
         for p in pwms:
-            c = HwmonControl(p, self.cfg["auto_enable"].get(p["id"]))
-            self.cfg["auto_enable"][c.id] = c.auto_enable
+            if p.get("od"):
+                c = AmdOdControl(p)
+            else:
+                c = HwmonControl(p, self.cfg["auto_enable"].get(p["id"]))
+                self.cfg["auto_enable"][c.id] = c.auto_enable
             self.controls[c.id] = c
         for gpu in self.nvml.gpus:
             i, h, name, nf, _ = gpu
-            self.temps.append({"id": f"nvidia@{i}/temp", "chip": "nvidia", "label": name, "gpu": h})
+            self.temps.append({"id": f"nvidia@{i}/temp", "chip": "nvidia", "label": name, "gpu": h, "gpu_primary": True})
             for fan in range(nf):
                 self.fans.append({"id": f"nvidia@{i}/fan{fan}", "chip": "nvidia",
                                   "label": f"{name} Fan {fan + 1}", "gpu": h, "fan": fan})
                 c = NvidiaControl(self.nvml, gpu, fan)
                 self.controls[c.id] = c
+        # GPU temperature sensors (NVIDIA core, AMD edge): GPU curve, panic limit, UI.
+        # Same order as the power keys (gpu0 = first NVIDIA card, then AMD cards).
+        self.gpu_temps = [t["id"] for t in self.temps if t.get("gpu_primary") and t["chip"] == "nvidia"] + \
+                         [t["id"] for t in self.temps if t.get("gpu_primary") and t["chip"] != "nvidia"]
+        self.cpu_temp = next((t["id"] for t in self.temps if t["chip"] == "k10temp" and t["label"] == "Tctl"), None) \
+            or next((t["id"] for t in self.temps if t["chip"] in CPU_CHIPS), None)
         self.temp_vals, self.fan_vals = {}, {}
         self.history = {}          # sensor id -> deque of recent values (smoothing)
         self.curve_state = {}      # curve id -> {"in": temp used, "out": pct}
@@ -331,9 +420,8 @@ class Engine:
     # ---- config ----
     def make_profile(self, key):
         tpl = PROFILE_TEMPLATES[key]
-        cpu = next((t["id"] for t in self.temps if t["chip"] == "k10temp" and t["label"] == "Tctl"), None) \
-            or next((t["id"] for t in self.temps if t["chip"] in CPU_CHIPS), None)
-        gpu = next((t["id"] for t in self.temps if t["chip"] == "nvidia"), None)
+        cpu = self.cpu_temp
+        gpu = self.gpu_temps[0] if self.gpu_temps else None
         ram = [t["id"] for t in self.temps if t["chip"] == "spd5118"]
         src = {"cpu": ("CPU", [cpu] if cpu else []), "gpu": ("GPU", [gpu] if gpu else []), "ram": ("RAM", ram)}
         curves = {}
@@ -398,7 +486,7 @@ class Engine:
                 self.fan_vals[f["id"]] = self.nvml.fan_rpm(f["gpu"], f["fan"])
             else:
                 self.fan_vals[f["id"]] = rd_int(f["path"])
-        # power draw: CPU package via RAPL energy counter (root only), GPU via NVML
+        # power draw: CPU package via RAPL energy counter (root only), GPUs via NVML / amdgpu hwmon
         e, now = rd_int("/sys/class/powercap/intel-rapl:0/energy_uj"), time.time()
         if e is not None:
             if self._rapl and e >= self._rapl[0] and now > self._rapl[1]:
@@ -406,6 +494,9 @@ class Engine:
             self._rapl = (e, now)
         for i, h, *_ in self.nvml.gpus:
             self.power[f"gpu{i}"] = self.nvml.power_w(h)
+        for j, path in enumerate(self.amd_power, start=len(self.nvml.gpus)):
+            uw = rd_int(path)
+            self.power[f"gpu{j}"] = None if uw is None else uw / 1e6
 
     def smoothed(self, sid, seconds):
         h = self.history.get(sid)
@@ -453,7 +544,7 @@ class Engine:
             lim = self.cfg.get("panic") or {}
             self.panic, self.panic_why = False, ""
             for t in self.temps:
-                kind = "cpu" if t["chip"] in CPU_CHIPS else "gpu" if t["chip"] == "nvidia" else None
+                kind = "cpu" if t["chip"] in CPU_CHIPS else "gpu" if t["id"] in self.gpu_temps else None
                 v = self.smoothed(t["id"], 3) if kind else None
                 if v is not None and lim.get(kind) and v >= lim[kind]:
                     self.panic, self.panic_why = True, f"{kind.upper()} {v:.0f}°C ≥ {lim[kind]}°C"
@@ -476,8 +567,8 @@ class Engine:
                     else:
                         v = results.get(cc.get("curve"))
                         target = 100.0 if v is None else v
-                        if ctl.kind == "nvidia" and v is not None and v < 1:
-                            ctl.release(self.dry)   # driver auto => zero-RPM idle
+                        if ctl.kind in ("nvidia", "amdgpu") and v is not None and v < 1:
+                            ctl.release(self.dry)   # GPU driver auto => zero-RPM idle
                             ctl.error = None
                             continue
                         target = target + float(cc.get("offset", 0))
@@ -520,6 +611,7 @@ class Engine:
             return {
                 "dry": self.dry, "root": os.geteuid() == 0, "panic": self.panic, "panic_why": self.panic_why,
                 "rev": self.rev, "writer": self.writer, "power": self.power,
+                "primary": {"cpu": self.cpu_temp, "gpu": self.gpu_temps[0] if self.gpu_temps else None},
                 "config": self.cfg,
                 "sensors": [{"id": t["id"], "chip": t["chip"], "label": t["label"],
                              "value": self.temp_vals.get(t["id"])} for t in self.temps],

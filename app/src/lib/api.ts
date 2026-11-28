@@ -36,7 +36,7 @@ export type Sensor = { id: string; chip: string; label: string; value: number | 
 export type Fan = { id: string; chip: string; label: string; rpm: number | null }
 export type Control = {
   id: string
-  kind: "hwmon" | "nvidia"
+  kind: "hwmon" | "nvidia" | "amdgpu"
   label: string
   fan_guess: string
   percent: number | null
@@ -94,4 +94,6 @@ export type DaemonState = {
   fans: Fan[]
   controls: Control[]
   curve_state: Record<string, CurveState>
+  /** main CPU / GPU temperature sensor ids (GPU: NVIDIA core or AMD edge) */
+  primary?: { cpu: string | null; gpu: string | null }
 }

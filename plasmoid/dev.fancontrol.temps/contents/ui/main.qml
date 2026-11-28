@@ -58,8 +58,11 @@ PlasmoidItem {
     function parse(s) {
         const cfg = s.config, names = cfg.names || {}, hidden = cfg.hidden || []
         const sensor = (pred) => s.sensors.find(pred)
-        const c = sensor(t => t.chip === "k10temp" && t.label === "Tctl") || sensor(t => ["k10temp", "coretemp", "zenpower"].includes(t.chip))
-        const g = sensor(t => t.chip === "nvidia")
+        const primary = s.primary || {}
+        const c = sensor(t => t.id === primary.cpu) || sensor(t => t.chip === "k10temp" && t.label === "Tctl")
+                  || sensor(t => ["k10temp", "coretemp", "zenpower"].includes(t.chip))
+        // NVIDIA core or AMD edge temp, chosen by the daemon (integrated GPUs without a fan are never picked)
+        const g = sensor(t => t.id === primary.gpu) || sensor(t => t.chip === "nvidia")
         cpu = c && c.value !== null ? c.value : NaN
         gpu = g && g.value !== null ? g.value : NaN
         cpuW = s.power && s.power.cpu != null ? s.power.cpu : NaN
@@ -75,16 +78,17 @@ PlasmoidItem {
         for (const ctl of s.controls) {
             if (hidden.includes(ctl.id)) continue
             const cc = (cfg.controls || {})[ctl.id] || { mode: "auto" }
-            if (ctl.kind === "nvidia") { if (gpuShown) continue; gpuShown = true }
+            const gpuFan = ctl.kind === "nvidia" || ctl.kind === "amdgpu"
+            if (gpuFan) { if (gpuShown) continue; gpuShown = true }
             const pairId = (cfg.pairs || {})[ctl.id] || ctl.fan_guess
             const fan = s.fans.find(f => f.id === pairId)
-            const name = ctl.kind === "nvidia" ? "GPU fans" : (names[ctl.id] || ctl.label)
+            const name = gpuFan ? "GPU fans" : (names[ctl.id] || ctl.label)
             out.push({
                 name: name,
                 rpm: fan && fan.rpm !== null ? fan.rpm : -1,
                 pct: ctl.percent === null ? 0 : ctl.percent,
                 color: curveColors[cc.mode === "curve" ? cc.curve : ""] || Kirigami.Theme.disabledTextColor,
-                icon: /pump/i.test(name) ? "drop" : ctl.kind === "nvidia" ? "gpu" : "fan"
+                icon: /pump/i.test(name) ? "drop" : gpuFan ? "gpu" : "fan"
             })
         }
         fans = out

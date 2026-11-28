@@ -9,8 +9,8 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CurveChart, interp } from "@/components/curve-chart"
 import { Sparkline } from "@/components/sparkline"
 import { cn } from "@/lib/utils"
-import type { Config, Control, ControlCfg, DaemonState, Mode } from "@/lib/api"
-import { cpuSensor, curveColor, displayName, fanGroups, gpuSensor, hottest, pairedFan, sensorLabel, tempTone, useDaemon, type FanGroup } from "@/lib/daemon"
+import type { Config, ControlCfg, DaemonState, Mode } from "@/lib/api"
+import { cpuSensor, curveColor, displayName, fanGroups, gpuName, gpuSensor, hottest, pairedFan, sensorLabel, tempTone, useDaemon, type FanGroup } from "@/lib/daemon"
 
 export function TempBadge({ v }: { v: number | null | undefined }) {
   const tone = tempTone(v)
@@ -42,10 +42,10 @@ function Stat({ label, icon: Icon, value, sub, color, data }: {
   )
 }
 
-const iconFor = (g: FanGroup) => (g.kind === "nvidia" ? Gpu : /pump/i.test(g.name) ? Droplet : FanIcon)
+const iconFor = (g: FanGroup) => (g.kind === "gpu" ? Gpu : /pump/i.test(g.name) ? Droplet : FanIcon)
 
-function modeText(cfg: Config, cc: ControlCfg, kind: Control["kind"]) {
-  if (cc.mode === "auto") return kind === "nvidia" ? "Auto · NVIDIA driver" : "Auto · BIOS"
+function modeText(cfg: Config, cc: ControlCfg, kind: FanGroup["kind"]) {
+  if (cc.mode === "auto") return kind === "gpu" ? "Auto · GPU driver" : "Auto · BIOS"
   if (cc.mode === "manual") return `Manual · ${cc.manual ?? 50}%`
   return `Curve · ${cfg.curves[cc.curve ?? ""]?.name ?? "missing"}`
 }
@@ -56,10 +56,10 @@ function FanRow({ g, selected, onSelect }: { g: FanGroup; selected: boolean; onS
   const cc = cfg.controls[c.id] ?? { mode: "auto" }
   const pct = c.percent ?? 0
   const rpms = g.controls.map((x) => pairedFan(state, cfg, x)?.rpm ?? null)
-  const zero = g.kind === "nvidia" && cc.mode === "curve" && pct < 1
+  const zero = g.kind === "gpu" && cc.mode === "curve" && pct < 1
   const Icon = iconFor(g)
   const spin = Icon === FanIcon && (rpms[0] ?? 0) > 0
-  const sub = g.kind === "nvidia" ? `${g.controls.length} fans` : c.id.split("/").pop()
+  const sub = g.kind === "gpu" ? `${g.controls.length} fan${g.controls.length === 1 ? "" : "s"}` : c.id.split("/").pop()
   return (
     <button onClick={onSelect}
       className={cn("grid w-full grid-cols-[36px_minmax(0,1fr)_130px_64px] items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-muted/50", selected && "bg-muted/80 hover:bg-muted/80")}>
@@ -80,7 +80,7 @@ function FanRow({ g, selected, onSelect }: { g: FanGroup; selected: boolean; onS
       </div>
       <div className="text-right font-medium tabular-nums">
         {rpms[0] ?? "—"}
-        <small className="block text-[11px] font-normal text-muted-foreground">{rpms.length > 1 && g.kind !== "nvidia" ? `${rpms[1]} rpm` : "rpm"}</small>
+        <small className="block text-[11px] font-normal text-muted-foreground">{rpms.length > 1 && g.kind !== "gpu" ? `${rpms[1]} rpm` : "rpm"}</small>
       </div>
     </button>
   )
@@ -97,7 +97,7 @@ function DetailCard({ g }: { g: FanGroup }) {
   const setMode = (m: Mode) => setAll((x) => {
     x.mode = m
     if (m === "manual") x.manual ??= 50
-    if (m === "curve" && !(x.curve && n_has(x.curve))) x.curve = g.kind === "nvidia" && cfg.curves.gpu ? "gpu" : cfg.curves.case ? "case" : Object.keys(cfg.curves)[0]
+    if (m === "curve" && !(x.curve && n_has(x.curve))) x.curve = g.kind === "gpu" && cfg.curves.gpu ? "gpu" : cfg.curves.case ? "case" : Object.keys(cfg.curves)[0]
   })
   const n_has = (k: string) => k in cfg.curves
   const curve = cc.mode === "curve" ? cfg.curves[cc.curve ?? ""] : undefined
@@ -108,7 +108,7 @@ function DetailCard({ g }: { g: FanGroup }) {
       <CardHeader className="px-5 pt-5">
         <CardTitle>{g.name}{curve ? ` · ${curve.name} curve` : ""}</CardTitle>
         <CardDescription>
-          {cc.mode === "auto" ? (g.kind === "nvidia" ? "The NVIDIA driver controls these fans." : "The BIOS controls this fan.")
+          {cc.mode === "auto" ? (g.kind === "gpu" ? "The GPU driver controls these fans." : "The BIOS controls this fan.")
             : cc.mode === "manual" ? "Fixed speed." : curve?.type === "mix" ? `Mix · ${curve.func ?? "max"} of ${(curve.curves ?? []).map((k) => cfg.curves[k]?.name).join(", ")}`
             : curve ? `${(curve.sensors ?? []).map((s) => { const x = state.sensors.find((y) => y.id === s); return x ? sensorLabel(cfg, x) : s }).join(", ")} · ${cfg.profiles[cfg.active_profile]?.name} profile` : "Pick a curve."}
         </CardDescription>
@@ -151,7 +151,7 @@ function DetailCard({ g }: { g: FanGroup }) {
         </button>
         {advanced && (
           <div className="mt-3 grid grid-cols-2 gap-3 text-sm">
-            {g.kind !== "nvidia" && <>
+            {g.kind !== "gpu" && <>
               <label className="col-span-2 flex items-center gap-3"><span className="w-24 text-muted-foreground">Name</span>
                 <Input className="h-8" defaultValue={displayName(cfg, c.id, c.label)} onChange={(e) => update((n) => { if (e.target.value.trim()) n.names[c.id] = e.target.value; else delete n.names[c.id] })} /></label>
               <label className="col-span-2 flex items-center gap-3"><span className="w-24 text-muted-foreground">Paired fan</span>
@@ -165,7 +165,7 @@ function DetailCard({ g }: { g: FanGroup }) {
                 <Input type="number" className="h-8 w-20" defaultValue={cc[k] ?? (k === "max" ? 100 : 0)}
                   onChange={(e) => setAll((x) => { x[k] = Number(e.target.value) })} /></label>
             ))}
-            {g.kind === "nvidia" && <p className="col-span-2 text-xs text-muted-foreground">Below the GPU curve's first step the NVIDIA driver takes over, so the fans can stop at idle. When controlled, the card's minimum is {c.minmax[0]}%.</p>}
+            {g.kind === "gpu" && <p className="col-span-2 text-xs text-muted-foreground">Below the GPU curve's first step the GPU driver takes over, so the fans can stop at idle. When controlled, the card's minimum is {c.minmax[0]}%.</p>}
           </div>
         )}
         {c.error && <p className="mt-2 text-xs text-destructive">{c.error}</p>}
@@ -209,7 +209,7 @@ export function Dashboard() {
   const groups = fanGroups(state, cfg)
   const [sel, setSel] = useState<string | null>(null)
   const selected = groups.find((g) => g.key === sel) ?? groups[0]
-  const cpu = cpuSensor(state.sensors), gpu = gpuSensor(state.sensors)
+  const cpu = cpuSensor(state), gpu = gpuSensor(state)
   const ram = hottest(state.sensors, (s) => s.chip === "spd5118")
   const nvme = hottest(state.sensors, (s) => s.chip === "nvme" && s.label === "Composite")
   const w = (k: string) => (state.power[k] != null ? ` · ${Math.round(state.power[k]!)} W` : "")
@@ -224,15 +224,15 @@ export function Dashboard() {
         </div>
       </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="CPU" icon={Cpu} value={cpu?.value} sub={`${cpu?.label ?? "CPU"}${w("cpu")}`} color="var(--chart-1)" data={cpu ? history[cpu.id] ?? [] : []} />
-        <Stat label="GPU" icon={Gpu} value={gpu?.value} sub={`${gpu?.label.replace(/^NVIDIA GeForce /, "") ?? "GPU"}${w("gpu0")}`} color="var(--chart-2)" data={gpu ? history[gpu.id] ?? [] : []} />
-        <Stat label="Memory" icon={MemoryStick} value={ram?.value} sub="Hottest DIMM" color="var(--chart-4)" data={ram ? history[ram.id] ?? [] : []} />
-        <Stat label="Storage" icon={HardDrive} value={nvme?.value} sub="NVMe (hottest drive)" color="var(--chart-3)" data={nvme ? history[nvme.id] ?? [] : []} />
+        {cpu && <Stat label="CPU" icon={Cpu} value={cpu.value} sub={`${cpu.label}${w("cpu")}`} color="var(--chart-1)" data={history[cpu.id] ?? []} />}
+        {gpu && <Stat label="GPU" icon={Gpu} value={gpu.value} sub={`${gpuName(gpu)}${w("gpu0")}`} color="var(--chart-2)" data={history[gpu.id] ?? []} />}
+        {ram && <Stat label="Memory" icon={MemoryStick} value={ram.value} sub="Hottest DIMM" color="var(--chart-4)" data={history[ram.id] ?? []} />}
+        {nvme && <Stat label="Storage" icon={HardDrive} value={nvme.value} sub="NVMe (hottest drive)" color="var(--chart-3)" data={history[nvme.id] ?? []} />}
       </div>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]">
         <Card className="gap-0 py-0">
           <CardHeader className="px-5 pt-5"><CardTitle>Fans</CardTitle>
-            <CardDescription>{groups.filter((g) => g.kind === "hwmon").length} motherboard headers · {state.controls.filter((c) => c.kind === "nvidia").length} GPU fans · click a fan for details</CardDescription></CardHeader>
+            <CardDescription>{groups.filter((g) => g.kind === "hwmon").length} motherboard headers · {state.controls.filter((c) => c.kind !== "hwmon").length} GPU fans · click a fan for details</CardDescription></CardHeader>
           <CardContent className="px-2 pb-2.5 pt-2">
             {groups.map((g) => <FanRow key={g.key} g={g} selected={selected?.key === g.key} onSelect={() => setSel(g.key)} />)}
           </CardContent>
