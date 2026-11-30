@@ -18,8 +18,11 @@ PlasmoidItem {
     property real cpuW: NaN
     property real gpuW: NaN
     property string profileKey: ""
-    property var profiles: []      // [{key, name}]
-    property var fans: []          // [{name, rpm, pct, color, icon}]
+    property var profiles: []      // [{key, name}]; only reassigned when it changes
+    property int firstRpm: -1      // first visible fan, for the panel
+    // {name, rpm, pct, color, icon}. Updated in place on each poll so delegates are reused:
+    // bars animate to the new value instead of being rebuilt from zero every second.
+    ListModel { id: fanModel }
     property var cpuHist: []
     property var gpuHist: []
 
@@ -69,7 +72,8 @@ PlasmoidItem {
         gpuW = s.power && s.power.gpu0 != null ? s.power.gpu0 : NaN
         panic = s.panic
         profileKey = cfg.active_profile || ""
-        profiles = Object.keys(cfg.profiles || {}).map(k => ({ key: k, name: cfg.profiles[k].name }))
+        const profs = Object.keys(cfg.profiles || {}).map(k => ({ key: k, name: cfg.profiles[k].name }))
+        if (JSON.stringify(profs) !== JSON.stringify(profiles)) profiles = profs
         cpuHist = cpuHist.concat([cpu]).slice(-60)
         gpuHist = gpuHist.concat([gpu]).slice(-60)
 
@@ -91,7 +95,16 @@ PlasmoidItem {
                 icon: /pump/i.test(name) ? "drop" : gpuFan ? "gpu" : "fan"
             })
         }
-        fans = out
+        syncFans(out)
+    }
+
+    function syncFans(rows) {
+        for (let i = 0; i < rows.length; i++) {
+            if (i < fanModel.count) fanModel.set(i, rows[i])
+            else fanModel.append(rows[i])
+        }
+        if (fanModel.count > rows.length) fanModel.remove(rows.length, fanModel.count - rows.length)
+        firstRpm = rows.length ? rows[0].rpm : -1
     }
 
     Timer {
@@ -211,21 +224,19 @@ PlasmoidItem {
             columnSpacing: Kirigami.Units.largeSpacing
             rowSpacing: Kirigami.Units.smallSpacing
             Repeater {
-                model: [
-                    { icon: "cpu", text: root.fmt(root.cpu), color: root.tempColor(root.cpu, Kirigami.Theme.textColor) },
-                    { icon: "gpu", text: root.fmt(root.gpu), color: root.tempColor(root.gpu, Kirigami.Theme.textColor) }
-                ]
+                model: ["cpu", "gpu"]
                 delegate: RowLayout {
+                    readonly property real temp: modelData === "cpu" ? root.cpu : root.gpu
                     spacing: Kirigami.Units.smallSpacing
-                    MaskIcon { name: modelData.icon; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: width; opacity: 0.75 }
-                    PC3.Label { text: modelData.text; color: modelData.color; font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
+                    MaskIcon { name: modelData; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: width; opacity: 0.75 }
+                    PC3.Label { text: root.fmt(parent.temp); color: root.tempColor(parent.temp, Kirigami.Theme.textColor); font.weight: Font.DemiBold; font.features: { "tnum": 1 } }
                 }
             }
             RowLayout {
-                visible: Plasmoid.configuration.showRpmInPanel && root.fans.length > 0
+                visible: Plasmoid.configuration.showRpmInPanel && fanModel.count > 0
                 spacing: Kirigami.Units.smallSpacing
                 MaskIcon { name: "fan"; Layout.preferredWidth: Kirigami.Units.iconSizes.small; Layout.preferredHeight: width; opacity: 0.6 }
-                PC3.Label { text: root.fans.length ? Math.max(0, root.fans[0].rpm) : ""; opacity: 0.75; font.features: { "tnum": 1 } }
+                PC3.Label { text: Math.max(0, root.firstRpm); opacity: 0.75; font.features: { "tnum": 1 } }
             }
         }
         Rectangle {
@@ -283,12 +294,13 @@ PlasmoidItem {
                 RowLayout {
                     Layout.fillWidth: true
                     Repeater {
-                        model: [{ l: "CPU", v: root.cpu, c: "#4f86e6" }, { l: "GPU", v: root.gpu, c: "#2eb88a" }]
+                        model: ["CPU", "GPU"]
                         delegate: ColumnLayout {
+                            readonly property real temp: modelData === "CPU" ? root.cpu : root.gpu
                             Layout.fillWidth: true
                             spacing: 0
-                            PC3.Label { text: modelData.l; opacity: 0.6; font.pointSize: Kirigami.Theme.smallFont.pointSize }
-                            PC3.Label { text: root.fmt(modelData.v); color: root.tempColor(modelData.v, Kirigami.Theme.textColor); font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.8; font.weight: Font.DemiBold }
+                            PC3.Label { text: modelData; opacity: 0.6; font.pointSize: Kirigami.Theme.smallFont.pointSize }
+                            PC3.Label { text: root.fmt(parent.temp); color: root.tempColor(parent.temp, Kirigami.Theme.textColor); font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.8; font.weight: Font.DemiBold }
                         }
                     }
                 }
@@ -310,24 +322,30 @@ PlasmoidItem {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
                 Repeater {
-                    model: root.fans
+                    model: fanModel
                     delegate: ColumnLayout {
+                        id: fanRow
+                        required property string name
+                        required property int rpm
+                        required property real pct
+                        required property color color
+                        required property string icon
                         Layout.fillWidth: true
                         spacing: 2
                         RowLayout {
                             Layout.fillWidth: true
                             MaskIcon {
-                                name: modelData.icon; opacity: 0.7
+                                name: fanRow.icon; opacity: 0.7
                                 Layout.preferredWidth: Kirigami.Units.iconSizes.small * 0.85; Layout.preferredHeight: width
                                 RotationAnimation on rotation {
-                                    running: modelData.icon === "fan" && modelData.rpm > 0
+                                    running: fanRow.icon === "fan" && fanRow.rpm > 0
                                     from: 0; to: 360; loops: Animation.Infinite
-                                    duration: Math.max(350, 3000 - modelData.pct * 25)
+                                    duration: Math.max(350, 3000 - fanRow.pct * 25)
                                 }
                             }
-                            PC3.Label { text: modelData.name; Layout.fillWidth: true; elide: Text.ElideRight; font.pointSize: Kirigami.Theme.smallFont.pointSize }
+                            PC3.Label { text: fanRow.name; Layout.fillWidth: true; elide: Text.ElideRight; font.pointSize: Kirigami.Theme.smallFont.pointSize }
                             PC3.Label {
-                                text: modelData.rpm > 0 ? modelData.rpm + " rpm" : modelData.rpm === 0 ? i18n("stopped") : "–"
+                                text: fanRow.rpm > 0 ? fanRow.rpm + " rpm" : fanRow.rpm === 0 ? i18n("stopped") : "–"
                                 opacity: 0.6; font.pointSize: Kirigami.Theme.smallFont.pointSize; font.features: { "tnum": 1 }
                             }
                         }
@@ -337,8 +355,8 @@ PlasmoidItem {
                             implicitHeight: 3; radius: 2
                             color: Qt.alpha(Kirigami.Theme.textColor, 0.08)
                             Rectangle {
-                                height: parent.height; radius: 2; color: modelData.color
-                                width: parent.width * Math.min(1, modelData.pct / 100)
+                                height: parent.height; radius: 2; color: fanRow.color
+                                width: parent.width * Math.min(1, fanRow.pct / 100)
                                 Behavior on width { NumberAnimation { duration: 500; easing.type: Easing.OutCubic } }
                             }
                         }
